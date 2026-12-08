@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { answerAssistant } from "../src/lib/agents/assistant";
 import { adviseCa, CA_DISCLAIMER, RISK_PRESET } from "../src/lib/agents/ca-agent";
 import { adviseFunds } from "../src/lib/agents/fund-advisor";
 import { DISCLAIMER } from "../src/lib/constants";
+import { formatINR } from "../src/lib/format";
 import { demoGoals, demoHoldings, demoInflation, demoProfile, demoRisk } from "../src/lib/demo";
 import { advise } from "../src/lib/orchestrator/financial-advisor";
 import { assessRiskFromAnswers } from "../src/lib/tools/portfolio-analyzer";
@@ -574,6 +577,75 @@ if (workbookCheck.ok) {
   assert.equal(workbookCheck.holdings[0]?.currentValue, 120000);
   assert.equal(workbookCheck.holdings[0]?.startDate, "2020-01-15");
 }
+
+const emptyPlan = {
+  profile: null,
+  goals: [] as ReturnType<typeof demoGoals>,
+  risk: null,
+  inflationPercent: null,
+  holdings: [] as ReturnType<typeof demoHoldings>,
+  fundHoldings: [],
+};
+
+const sipQuestion = answerAssistant("SIP of ₹10,000 a month at 12% for 10 years", emptyPlan);
+assert.equal(sip.ok, true);
+if (sip.ok) {
+  assert.equal(formatINR(sip.futureValue), "₹23,23,391");
+  assert.ok(sipQuestion.includes("₹23,23,391"));
+  assert.ok(sipQuestion.includes(formatINR(sip.futureValue)));
+  assert.ok(sipQuestion.includes(sip.assumptions[0]));
+  assert.ok(sipQuestion.includes(sip.assumptions[1]));
+}
+const sipWithoutRate = answerAssistant("SIP of ₹10,000 a month for 10 years", emptyPlan);
+assert.match(sipWithoutRate, /annual return rate/i);
+assert.equal(sipWithoutRate.includes("₹23,23,391"), false);
+
+const taxProfile = demoProfile();
+const taxComparison = compareTaxRegimes({
+  financialYear: "2026-27",
+  annualGrossSalary: taxProfile.annualGrossSalary ?? 0,
+  deduction80C: taxProfile.deduction80C ?? 0,
+  deduction80D: taxProfile.deduction80D ?? 0,
+  deduction80CCD1B: taxProfile.deduction80CCD1B ?? 0,
+  annualBasicSalary: taxProfile.annualBasicSalary ?? 0,
+  annualHraReceived: taxProfile.annualHraReceived ?? 0,
+  annualRentPaid: taxProfile.annualRentPaid ?? 0,
+  metro: taxProfile.metroForHra,
+});
+const taxQuestion = answerAssistant("Is the old or new tax lower?", {
+  ...emptyPlan,
+  profile: taxProfile,
+});
+assert.equal(taxComparison.ok, true);
+if (taxComparison.ok) {
+  assert.ok(taxQuestion.includes(formatINR(taxComparison.newRegime.totalLiability)));
+  assert.ok(taxQuestion.includes(formatINR(taxComparison.oldRegime.totalLiability)));
+  assert.ok(taxQuestion.includes(`Lower: ${taxComparison.lower}`));
+}
+const taxMissingSalary = answerAssistant("old vs new tax", emptyPlan);
+assert.match(taxMissingSalary, /salary/i);
+assert.equal(taxMissingSalary.includes("₹"), false);
+
+const fundQuestion = answerAssistant("Should I keep or change my funds?", emptyPlan);
+assert.match(fundQuestion, /No fund sheet is saved/);
+assert.match(fundQuestion, /Funds/);
+assert.doesNotMatch(fundQuestion, /₹|Nifty|ELSS|PPF|HDFC|SBI|Axis|flexi|index fund/i);
+
+const buyQuestion = answerAssistant("Which fund should I buy?", emptyPlan);
+assert.match(buyQuestion, /only reports the planner's calculations/);
+assert.ok(buyQuestion.includes(DISCLAIMER));
+assert.doesNotMatch(buyQuestion, /ELSS|PPF|NPS|Nifty|HDFC|SBI|Axis|index fund|ETF|Sukanya|Parag/i);
+
+const assistantSource = readFileSync(new URL("../src/lib/agents/assistant.ts", import.meta.url), "utf8");
+const chatSource = readFileSync(new URL("../src/components/assistant-chat.tsx", import.meta.url), "utf8");
+const layoutSource = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
+const modelSource = readFileSync(new URL("../src/lib/agents/model-client.ts", import.meta.url), "utf8");
+for (const source of [assistantSource, chatSource, layoutSource]) {
+  assert.equal(source.includes("model-client"), false);
+  assert.equal(source.includes("NEXT_PUBLIC_"), false);
+}
+assert.match(modelSource, /process\.env\.FINANCIAL_ASSISTANT_API_KEY/);
+assert.match(modelSource, /must not be called until a provider is chosen/);
 
 console.log("verify: ok");
 if (sip.ok) console.log(`SIP ₹10,000 × 12% × 10y = ₹${Math.round(sip.futureValue).toLocaleString("en-IN")}`);
